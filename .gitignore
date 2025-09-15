@@ -1,0 +1,13 @@
+# Python virtual environment
+venv/
+
+# Folder with generated images
+my_pdf_images/
+
+# Optional: common Python ignores
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.log
+*.sqlite3
