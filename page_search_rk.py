@@ -3,7 +3,7 @@ from crawl4ai import AsyncWebCrawler, CrawlerRunConfig
 from crawl4ai.content_filter_strategy import BM25ContentFilter
 from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 import re
-from typing import List, Dict, Set
+from typing import List, Dict, Set, Tuple
 from collections import defaultdict
 
 class ComprehensiveHTMLMatcher:
@@ -14,30 +14,6 @@ class ComprehensiveHTMLMatcher:
         self.query_words = [word.lower().strip() for word in user_query.split() if word.strip()]
         self.query_pattern = '|'.join(re.escape(word) for word in self.query_words)
         
-    def find_all_attribute_matches(self, html_content: str) -> Dict[str, List[str]]:
-        """Find matches in all HTML attributes"""
-        attribute_matches = defaultdict(list)
-        
-        # Common HTML attributes to search
-        attributes = [
-            'class', 'id', 'alt', 'title', 'placeholder', 'value', 'name',
-            'aria-label', 'aria-describedby', 'role', 'type', 'href', 'src',
-            'data-[\\w-]+', 'for', 'content', 'property', 'rel'
-        ]
-        
-        for attr in attributes:
-            if attr == 'data-[\\w-]+':
-                # Special case for data attributes
-                pattern = rf'data-[\w-]+=[\"\']([^\"\']*(?:{self.query_pattern})[^\"\']*)[\"\']'
-            else:
-                pattern = rf'{attr}=[\"\']([^\"\']*(?:{self.query_pattern})[^\"\']*)[\"\']'
-            
-            matches = re.findall(pattern, html_content, re.IGNORECASE)
-            if matches:
-                attribute_matches[attr].extend(matches)
-        
-        return dict(attribute_matches)
-    
     def find_text_content_matches(self, html_content: str) -> List[str]:
         """Find matches in text content between HTML tags"""
         # Remove script and style tags first
@@ -60,7 +36,7 @@ class ComprehensiveHTMLMatcher:
         tag_pattern = rf'<[^>]*(?:{self.query_pattern})[^>]*>'
         matches = re.findall(tag_pattern, html_content, re.IGNORECASE)
         return matches
-    #test check in
+    
     def find_url_matches(self, html_content: str) -> List[str]:
         """Find URLs (href, src) that contain query terms"""
         url_patterns = [
@@ -84,6 +60,87 @@ class ComprehensiveHTMLMatcher:
             contexts.extend(matches)
         
         return contexts
+    
+    def find_partial_matches_with_threshold(self, html_content: str, threshold: float = 0.3) -> List[Tuple[str, float]]:
+        """Find content that partially matches query words with a minimum threshold"""
+        # Extract all text content from HTML
+        text_content = re.sub(r'<[^>]+>', ' ', html_content)
+        text_content = ' '.join(text_content.split())  # Clean whitespace
+        
+        # Split into sentences/chunks for analysis
+        sentences = re.split(r'[.!?]\s+|[\n\r]+', text_content)
+        
+        matches_with_scores = []
+        
+        for sentence in sentences:
+            if len(sentence.strip()) < 10:  # Skip very short sentences
+                continue
+                
+            # Calculate word matching score
+            sentence_words = set(word.lower().strip() for word in sentence.split())
+            query_words_set = set(self.query_words)
+            
+            # Calculate similarity score
+            if query_words_set:
+                matching_words = sentence_words.intersection(query_words_set)
+                similarity_score = len(matching_words) / len(query_words_set)
+                
+                if similarity_score >= threshold:
+                    matches_with_scores.append((sentence.strip(), similarity_score))
+        
+        # Sort by similarity score (highest first)
+        matches_with_scores.sort(key=lambda x: x[1], reverse=True)
+        return matches_with_scores
+    
+    def find_semantic_similar_content(self, html_content: str, threshold: float = 0.2) -> List[Tuple[str, float]]:
+        """Find content that contains words similar to query terms"""
+        # Extract all text content
+        text_content = re.sub(r'<[^>]+>', ' ', html_content)
+        text_content = ' '.join(text_content.split())
+        
+        # Split into meaningful chunks
+        chunks = re.split(r'[.!?]\s+|[\n\r]+', text_content)
+        
+        similar_matches = []
+        
+        for chunk in chunks:
+            if len(chunk.strip()) < 15:
+                continue
+            
+            chunk_lower = chunk.lower()
+            similarity_score = 0
+            
+            # Check for partial word matches and related terms
+            for query_word in self.query_words:
+                query_lower = query_word.lower()
+                
+                # Exact match (highest score)
+                if query_lower in chunk_lower:
+                    similarity_score += 1.0
+                    continue
+                
+                # Partial matches (substring)
+                if len(query_lower) >= 4:
+                    for i in range(len(query_lower) - 2):
+                        substring = query_lower[i:i+3]
+                        if substring in chunk_lower:
+                            similarity_score += 0.3
+                
+                # Check for words that start with query word
+                chunk_words = chunk_lower.split()
+                for word in chunk_words:
+                    if word.startswith(query_lower[:min(len(query_lower), 4)]) and len(query_lower) >= 3:
+                        similarity_score += 0.4
+            
+            # Normalize score
+            normalized_score = similarity_score / len(self.query_words)
+            
+            if normalized_score >= threshold:
+                similar_matches.append((chunk.strip(), normalized_score))
+        
+        # Sort by similarity score
+        similar_matches.sort(key=lambda x: x[1], reverse=True)
+        return similar_matches
 
 class SmartContentFilter:
     """Enhanced content filter that combines multiple matching strategies"""
@@ -162,62 +219,106 @@ async def comprehensive_search_approach(user_query: str, url: str):
         # Initialize comprehensive matcher
         matcher = ComprehensiveHTMLMatcher(user_query)
         
-        # 1. Find all attribute matches
-        print("🔍 ATTRIBUTE MATCHES:")
-        attribute_matches = matcher.find_all_attribute_matches(result.html)
-        for attr, matches in attribute_matches.items():
-            if matches:
-                print(f"\n📌 {attr.upper()} attributes:")
-                for match in matches[:10]:  # Show first 10
-                    print(f"   • {match}")
+        # Track if we found any exact matches
+        found_exact_matches = False
         
-        # 2. Find text content matches
-        print("\n🔍 TEXT CONTENT MATCHES:")
+        # 1. Find text content matches
+        print("🔍 TEXT CONTENT MATCHES:")
         text_matches = matcher.find_text_content_matches(result.html)
         if text_matches:
-            for match in text_matches[:2]:  # Show first 15
+            found_exact_matches = True
+            for match in text_matches[:5]:  # Show first 5
                 print(f"   • {match}")
+        else:
+            print("   No exact text content matches found.")
         
-        # 3. Find URL matches
+        # 2. Find URL matches
         print("\n🔍 URL MATCHES:")
         url_matches = matcher.find_url_matches(result.html)
         if url_matches:
-            for match in url_matches[:2]:
+            found_exact_matches = True
+            for match in url_matches[:3]:
                 print(f"   • {match}")
+        else:
+            print("   No URL matches found.")
         
-        # 4. Find tag matches
+        # 3. Find tag matches
         print("\n🔍 HTML TAG MATCHES:")
         tag_matches = matcher.find_tag_matches(result.html)
         if tag_matches:
-            for match in tag_matches[:1]:
+            found_exact_matches = True
+            for match in tag_matches[:2]:
                 print(f"   • {match}")
+        else:
+            print("   No HTML tag matches found.")
         
-        # 5. Get contextual matches
+        # 4. Get contextual matches
         print("\n🔍 CONTEXTUAL MATCHES:")
         context_matches = matcher.get_context_around_matches(result.html)
         if context_matches:
-            for i, context in enumerate(context_matches[:10]):
+            found_exact_matches = True
+            for i, context in enumerate(context_matches[:5]):
                 cleaned_context = re.sub(r'<[^>]+>', ' ', context).strip()
                 cleaned_context = ' '.join(cleaned_context.split())  # Clean whitespace
-                if len(cleaned_context) > 20:
+                if len(cleaned_context) > 10:
                     print(f"   {i+1}. {cleaned_context}")
+        else:
+            print("   No contextual matches found.")
         
-        # 6. Show BM25 filtered markdown
+        # 5. Show BM25 filtered markdown
         print("\n🔍 BM25 FILTERED MARKDOWN:")
         if hasattr(result.markdown, 'fit_markdown') and result.markdown.fit_markdown:
+            found_exact_matches = True
             preview = result.markdown.fit_markdown[:1500]
             print(f"{preview}{'...' if len(result.markdown.fit_markdown) > 1500 else ''}")
+        else:
+            print("   No BM25 filtered content found.")
         
-        # 7. Smart content filtering
+        # 6. Smart content filtering
         print("\n🔍 SMART FILTERED CONTENT:")
         smart_filter = SmartContentFilter(user_query)
         filtered_content = smart_filter.filter_content(result.html)
         if filtered_content:
+            found_exact_matches = True
             # Extract text from filtered HTML for readability
             text_only = re.sub(r'<[^>]+>', ' ', filtered_content)
             text_only = ' '.join(text_only.split())  # Clean whitespace
             preview = text_only[:1000]
             print(f"{preview}{'...' if len(text_only) > 1000 else ''}")
+        else:
+            print("   No smart filtered content found.")
+        
+        # FALLBACK MECHANISM: If no exact matches found, look for partial/similar matches
+        if not found_exact_matches:
+            print(f"\n⚠️ No exact matches found for '{user_query}'. Searching for similar content...")
+            
+            # Try partial matches with word matching
+            print("\n🔍 PARTIAL MATCHES (Word Threshold = 0.3):")
+            partial_matches = matcher.find_partial_matches_with_threshold(result.html, threshold=0.3)
+            if partial_matches:
+                for i, (match, score) in enumerate(partial_matches[:5], 1):
+                    print(f"   {i}. [Score: {score:.2f}] {match}")
+            else:
+                print("   No partial matches found with threshold 0.3")
+            
+            # Try semantic similarity with lower threshold
+            print("\n🔍 SEMANTIC SIMILAR CONTENT (Similarity Threshold = 0.2):")
+            similar_matches = matcher.find_semantic_similar_content(result.html, threshold=0.2)
+            if similar_matches:
+                for i, (match, score) in enumerate(similar_matches[:5], 1):
+                    print(f"   {i}. [Score: {score:.2f}] {match}")
+            else:
+                print("   No semantically similar content found.")
+            
+            # If still nothing found, try with very low threshold
+            if not partial_matches and not similar_matches:
+                print("\n🔍 RELAXED SEARCH (Very Low Threshold = 0.1):")
+                relaxed_matches = matcher.find_semantic_similar_content(result.html, threshold=0.1)
+                if relaxed_matches:
+                    for i, (match, score) in enumerate(relaxed_matches[:3], 1):
+                        print(f"   {i}. [Score: {score:.2f}] {match}")
+                else:
+                    print("   No content found even with relaxed criteria.")
 
 async def multi_query_search(queries: List[str], url: str):
     """Search for multiple queries simultaneously"""
@@ -233,8 +334,8 @@ async def main():
     """Main function demonstrating both approaches"""
     
     # Configuration
-    user_query = "SCHEDULE"  # Change this to test different queries
-    target_url = "https://www.spacex.com/rideshare"
+    user_query = "windows"  # Change this to test different queries
+    target_url = "https://www.google.com/search?q=windows+11+shortcut"
     
     # Single query comprehensive search
     await comprehensive_search_approach(user_query, target_url)
