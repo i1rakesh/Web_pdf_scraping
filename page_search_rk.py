@@ -334,8 +334,8 @@ async def main():
     """Main function demonstrating both approaches"""
     
     # Configuration
-    user_query = "windows"  # Change this to test different queries
-    target_url = "https://www.google.com/search?q=windows+11+shortcut"
+    user_query = "scss"  # Change this to test different queries
+    target_url = "https://github.com/i1rakesh"
     
     # Single query comprehensive search
     await comprehensive_search_approach(user_query, target_url)
